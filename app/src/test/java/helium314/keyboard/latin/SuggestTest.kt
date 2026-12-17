@@ -62,6 +62,7 @@ class SuggestTest {
         tapTypingSuggestions = suggestionResults(emptyList())
         glideTypingSuggestions = suggestionResults(emptyList())
         nextWordSuggestions = suggestionResults(emptyList())
+        validSpellingWords = null
     }
 
     @Test fun `'on' to 'in' if 'in' was used before in this context`() {
@@ -316,6 +317,55 @@ class SuggestTest {
         val results2 = getSuggestedWords(false, "suge", CapsMode.OFF)
         assertEquals(listOf("suge", "suge", "surge", "sure", "siege"), results2.mSuggestedWordInfoList.map { it.mWord })
     }
+
+    @Test fun `unknown typed word is offered for adding to personal dictionary`() {
+        validSpellingWords = setOf("hello")
+        tapTypingSuggestions = suggestionResults(listOf(suggestion("hello", 123)))
+        val results = getSuggestedWords(false, "henlo", CapsMode.OFF)
+        // index 0 is not shown, index 1 is center, index 2 is left of center
+        assertEquals(listOf("henlo", "hello", "henlo"), results.mSuggestedWordInfoList.map { it.mWord })
+        assertEquals(listOf(2), results.addToPersonalIndices())
+
+        tapTypingSuggestions = suggestionResults(emptyList())
+        val results2 = getSuggestedWords(false, "henlo", CapsMode.OFF)
+        assertEquals(listOf("henlo", "henlo"), results2.mSuggestedWordInfoList.map { it.mWord })
+        assertEquals(listOf(1), results2.addToPersonalIndices()) // center if there are no suggestions
+    }
+
+    @Test fun `known typed word is not offered for adding to personal dictionary`() {
+        validSpellingWords = setOf("hello")
+        tapTypingSuggestions = suggestionResults(listOf(suggestion("hello", 123), suggestion("help", 100)))
+        assertEquals(emptyList(), getSuggestedWords(false, "hello", CapsMode.OFF).addToPersonalIndices())
+        assertEquals(emptyList(), getSuggestedWords(false, "Hello", CapsMode.OFF).addToPersonalIndices())
+    }
+
+    @Test fun `adding to personal dictionary replaces the visible typed word if autocorrect is pending`() {
+        validSpellingWords = setOf("hello", "hell", "hem")
+        enableAutocorrect(confidenceVeryAggressive)
+        tapTypingSuggestions = suggestionResults(listOf(
+            suggestion("hello", 650000),
+            suggestion("hell", 620000),
+            suggestion("hem", 100000),
+        ))
+        val results = getSuggestedWords(false, "henlo", CapsMode.OFF)
+        assert(results.mWillAutoCorrect)
+        assertEquals(listOf("henlo", "hello", "henlo", "hell", "hem"), results.mSuggestedWordInfoList.map { it.mWord })
+        assertEquals(listOf(2), results.addToPersonalIndices())
+    }
+
+    @Test fun `adding to personal dictionary is not offered in incognito mode, for glide typing, single letters or digits`() {
+        validSpellingWords = setOf("hello")
+        tapTypingSuggestions = suggestionResults(listOf(suggestion("hello", 123)))
+        glideTypingSuggestions = suggestionResults(listOf(suggestion("hello", 123)))
+        assertEquals(emptyList(), getSuggestedWords(false, "h", CapsMode.OFF).addToPersonalIndices())
+        assertEquals(emptyList(), getSuggestedWords(false, "h3nlo", CapsMode.OFF).addToPersonalIndices())
+        assertEquals(emptyList(), getSuggestedWords(true, "henlo", CapsMode.OFF).addToPersonalIndices())
+        latinIME.prefs().edit { putBoolean(Settings.PREF_ALWAYS_INCOGNITO_MODE, true) }
+        assertEquals(emptyList(), getSuggestedWords(false, "henlo", CapsMode.OFF).addToPersonalIndices())
+    }
+
+    private fun SuggestedWords.addToPersonalIndices() =
+        mSuggestedWordInfoList.indices.filter { mSuggestedWordInfoList[it].mSourceDict == Dictionary.DICTIONARY_ADD_TO_PERSONAL }
 
     @Test fun `empty typed word gives next word suggestions`() {
         nextWordSuggestions = suggestionResults(listOf(
@@ -669,6 +719,7 @@ private var currentTypingLocale = Locale.ENGLISH
 private var tapTypingSuggestions = suggestionResults(emptyList())
 private var glideTypingSuggestions = suggestionResults(emptyList())
 private var nextWordSuggestions = suggestionResults(emptyList())
+private var validSpellingWords: Set<String>? = null // null: every word is valid, so the "+ word" suggestion is not added
 
 fun suggestion(word: String, score: Int, locale: Locale = currentTypingLocale, shortcut: Boolean = false) =
     SuggestedWordInfo(
@@ -697,6 +748,8 @@ class ShadowFacilitator {
     fun getMainLocale(): Locale = currentTypingLocale
     @Implementation
     fun hasAtLeastOneInitializedMainDictionary() = true // otherwise no autocorrect
+    @Implementation
+    fun isValidSpellingWord(word: String) = validSpellingWords?.contains(word) ?: true
     @Implementation
     // what is relevant for facilitator?
     // only detecting whether we want next word suggestions (typed word empty and not batch mode)

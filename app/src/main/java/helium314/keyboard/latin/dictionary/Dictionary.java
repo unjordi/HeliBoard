@@ -40,6 +40,10 @@ public abstract class Dictionary {
     public static final PhonyDictionary DICTIONARY_HARDCODED =
             new PhonyDictionary(TYPE_HARDCODED);
 
+    // Typed word not found in any dictionary; picking it also adds it to the personal dictionary.
+    public static final String TYPE_ADD_TO_PERSONAL = "add_to_personal";
+    public static final PhonyDictionary DICTIONARY_ADD_TO_PERSONAL = new PhonyDictionary(TYPE_ADD_TO_PERSONAL);
+
     // Spawned by resuming suggestions. Comes from a span that was in the TextView.
     public static final String TYPE_RESUMED = "resumed";
     public static final PhonyDictionary DICTIONARY_RESUMED = new PhonyDictionary(TYPE_RESUMED);
@@ -172,6 +176,7 @@ public abstract class Dictionary {
     public boolean isUserSpecific() {
         return switch (mDictType) {
             case TYPE_USER_TYPED,
+                 TYPE_ADD_TO_PERSONAL,
                  TYPE_USER,
                  TYPE_CONTACTS,
                  TYPE_APPS,

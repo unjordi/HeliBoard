@@ -26,10 +26,17 @@ import helium314.keyboard.latin.common.StringUtils
 import helium314.keyboard.latin.inputlogic.InputLogic
 import helium314.keyboard.latin.inputlogic.SpaceState
 import helium314.keyboard.latin.settings.Settings
+import helium314.keyboard.latin.dictionary.Dictionary
+import helium314.keyboard.latin.utils.ExecutorUtils
 import helium314.keyboard.latin.utils.ScriptUtils
 import helium314.keyboard.latin.utils.SubtypeSettings
 import helium314.keyboard.latin.utils.getTimestampFormatter
 import helium314.keyboard.latin.utils.prefs
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.Cursor
+import android.net.Uri
+import android.provider.UserDictionary
 import org.junit.runner.RunWith
 import org.mockito.Mockito
 import org.robolectric.Robolectric
@@ -39,8 +46,10 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowLog
 import java.util.*
+import java.util.concurrent.Executors
 import kotlin.math.min
 import kotlin.streams.asSequence
+import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -253,6 +262,30 @@ class InputLogicTest {
         assertEquals("example", text)
         input('.')
         assertEquals("example.", text)
+    }
+
+    @Test fun `picking the add-to-personal suggestion inserts the typed word and stores it in the personal dictionary`() {
+        ExecutorUtils.setExecutorServiceForTests(Executors.newSingleThreadScheduledExecutor())
+        val provider = Robolectric.setupContentProvider(FakeUserDictionaryProvider::class.java, UserDictionary.AUTHORITY)
+        chainInput("henlo")
+        latinIME.pickSuggestionManually(SuggestedWordInfo("henlo", "", 0, SuggestedWordInfo.KIND_TYPED,
+            Dictionary.DICTIONARY_ADD_TO_PERSONAL, SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE))
+        checkConnectionConsistency()
+        waitForBackgroundTasks()
+        assertEquals("henlo", text)
+        assertEquals(listOf("henlo"), provider.words)
+    }
+
+    @Test fun `picking a normal suggestion does not touch the personal dictionary`() {
+        ExecutorUtils.setExecutorServiceForTests(Executors.newSingleThreadScheduledExecutor())
+        val provider = Robolectric.setupContentProvider(FakeUserDictionaryProvider::class.java, UserDictionary.AUTHORITY)
+        chainInput("henlo")
+        latinIME.pickSuggestionManually(SuggestedWordInfo("henlo", "", 0, SuggestedWordInfo.KIND_TYPED,
+            Dictionary.DICTIONARY_USER_TYPED, SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE))
+        checkConnectionConsistency()
+        waitForBackgroundTasks()
+        assertEquals("henlo", text)
+        assertEquals(emptyList(), provider.words)
     }
 
     @Test fun noAutospaceForDetectedUrl() { // "light" version, should work without url detection
@@ -735,7 +768,13 @@ class InputLogicTest {
         setText("") // (re)sets selection and composing word
     }
 
+    @AfterTest
+    fun resetExecutor() = ExecutorUtils.setExecutorServiceForTests(null)
+
     private fun chainInput(text: String) = text.forEach { input(it.code) }
+
+    // a single background thread makes the empty task wait for everything submitted before it
+    private fun waitForBackgroundTasks() = ExecutorUtils.getBackgroundExecutor(ExecutorUtils.KEYBOARD).submit {}.get()
 
     private fun input(char: Char) = input(char.code)
 
@@ -975,4 +1014,18 @@ class ShadowFacilitator2 {
     companion object {
         var lastAddedWord = ""
     }
+}
+
+// records what UserDictionary.Words.addWord inserts into content://user_dictionary/words
+class FakeUserDictionaryProvider : ContentProvider() {
+    val words = mutableListOf<String>()
+    override fun onCreate() = true
+    override fun insert(uri: Uri, values: ContentValues?): Uri? {
+        values?.getAsString(UserDictionary.Words.WORD)?.let { words.add(it) }
+        return Uri.withAppendedPath(uri, words.size.toString())
+    }
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+    override fun getType(uri: Uri): String? = null
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
 }
