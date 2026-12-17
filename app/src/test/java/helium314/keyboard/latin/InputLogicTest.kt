@@ -33,6 +33,21 @@ import helium314.keyboard.latin.utils.SubtypeSettings
 import helium314.keyboard.latin.utils.getTimestampFormatter
 import helium314.keyboard.latin.utils.prefs
 import android.content.ContentProvider
+import android.content.ContentUris
+import android.content.Context
+import android.database.MatrixCursor
+import android.database.SQLException
+import android.database.sqlite.SQLiteDatabase
+import helium314.keyboard.keyboard.Keyboard
+import helium314.keyboard.keyboard.KeyboardLayoutSet
+import helium314.keyboard.keyboard.internal.KeyboardParams
+import helium314.keyboard.keyboard.KeyboardElement
+import helium314.keyboard.latin.ShadowFacilitator2.Companion.isKnownWord
+import helium314.keyboard.latin.ShadowFacilitator2.Companion.mainDictionaryLoaded
+import helium314.keyboard.latin.dictionary.UserBinaryDictionary
+import helium314.keyboard.latin.utils.SubtypeLocaleUtils
+import java.io.File
+import java.util.concurrent.ScheduledExecutorService
 import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
@@ -264,28 +279,71 @@ class InputLogicTest {
         assertEquals("example.", text)
     }
 
-    @Test fun `picking the add-to-personal suggestion inserts the typed word and stores it in the personal dictionary`() {
-        ExecutorUtils.setExecutorServiceForTests(Executors.newSingleThreadScheduledExecutor())
-        val provider = Robolectric.setupContentProvider(FakeUserDictionaryProvider::class.java, UserDictionary.AUTHORITY)
+    // Typing an unknown word letter by letter, tapping "+ word", typing it again: it is known now.
+    // Substitute: the native lookup of the user dictionary (BinaryDictionary) is the set filled by
+    // TestUserBinaryDictionary, which reads the provider with HeliBoard's real query for the typing language.
+    @Test fun `a word added with the plus suggestion is typed as is, saved, and known the next time`() {
+        val userDictionary = setUpPersonalDictionary()
         chainInput("henlo")
-        latinIME.pickSuggestionManually(SuggestedWordInfo("henlo", "", 0, SuggestedWordInfo.KIND_TYPED,
-            Dictionary.DICTIONARY_ADD_TO_PERSONAL, SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE))
+        val plus = suggestionStrip().addToPersonalSuggestions().single()
+        assertEquals("henlo", plus.mWord)
+
+        latinIME.pickSuggestionManually(plus)
         checkConnectionConsistency()
-        waitForBackgroundTasks()
+        finishBackgroundSave()
         assertEquals("henlo", text)
-        assertEquals(listOf("henlo"), provider.words)
+        assertEquals(listOf("henlo"), FakeUserDictionaryProvider.storedWords())
+        assertEquals(latinIME.getString(R.string.word_added_to_personal_dictionary, "henlo"), lastToast)
+
+        assert(userDictionary.reloadRequested) // the content observer asks for a reload on the next lookup
+        userDictionary.loadInitialContentsLocked()
+        input(' ')
+        chainInput("henlo")
+        assertEquals("henlo henlo", text)
+        assertEquals(emptyList(), suggestionStrip().addToPersonalSuggestions())
     }
 
-    @Test fun `picking a normal suggestion does not touch the personal dictionary`() {
-        ExecutorUtils.setExecutorServiceForTests(Executors.newSingleThreadScheduledExecutor())
-        val provider = Robolectric.setupContentProvider(FakeUserDictionaryProvider::class.java, UserDictionary.AUTHORITY)
+    // the system provider refuses writes from apps that are not an enabled keyboard or spell checker
+    @Test fun `if the personal dictionary refuses the word, the user is told it was not saved and plus is offered again`() {
+        val userDictionary = setUpPersonalDictionary()
+        FakeUserDictionaryProvider.callerAllowed = false
         chainInput("henlo")
-        latinIME.pickSuggestionManually(SuggestedWordInfo("henlo", "", 0, SuggestedWordInfo.KIND_TYPED,
-            Dictionary.DICTIONARY_USER_TYPED, SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE))
+        latinIME.pickSuggestionManually(suggestionStrip().addToPersonalSuggestions().single())
         checkConnectionConsistency()
-        waitForBackgroundTasks()
+        finishBackgroundSave()
         assertEquals("henlo", text)
-        assertEquals(emptyList(), provider.words)
+        assertEquals(latinIME.getString(R.string.word_not_added_to_personal_dictionary, "henlo"), lastToast)
+
+        FakeUserDictionaryProvider.callerAllowed = true
+        assertEquals(emptyList(), FakeUserDictionaryProvider.storedWords())
+        userDictionary.loadInitialContentsLocked()
+        input(' ')
+        chainInput("henlo")
+        assertEquals(listOf("henlo"), suggestionStrip().addToPersonalSuggestions().map { it.mWord })
+    }
+
+    @Test fun `picking the typed word without plus does not save it`() {
+        setUpPersonalDictionary()
+        chainInput("henlo")
+        val typedWord = suggestionStrip().mSuggestedWordInfoList.first { it.mSourceDict == Dictionary.DICTIONARY_USER_TYPED }
+        latinIME.pickSuggestionManually(typedWord)
+        checkConnectionConsistency()
+        finishBackgroundSave()
+        assertEquals("henlo", text)
+        assertEquals(emptyList(), FakeUserDictionaryProvider.storedWords())
+        assertEquals(null, lastToast)
+    }
+
+    // words typed with the "no language" layout go to the all-languages entry, the only one its dictionary reads
+    @Test fun `a word added while typing without language is known again`() {
+        latinIME.switchToSubtype(SubtypeSettings.getResourceSubtypesForLocale(SubtypeLocaleUtils.NO_LANGUAGE.constructLocale()).first())
+        assertEquals(SubtypeLocaleUtils.NO_LANGUAGE, inputLogic.mDictionaryFacilitator.currentLocale.toString())
+        val userDictionary = setUpPersonalDictionary()
+        chainInput("henlo")
+        latinIME.pickSuggestionManually(suggestionStrip().addToPersonalSuggestions().single())
+        finishBackgroundSave()
+        userDictionary.loadInitialContentsLocked()
+        assertEquals(setOf("henlo"), userDictionary.words)
     }
 
     @Test fun noAutospaceForDetectedUrl() { // "light" version, should work without url detection
@@ -761,6 +819,11 @@ class InputLogicTest {
         currentScript = ScriptUtils.SCRIPT_LATIN
         ShadowInputMethodService.reset()
         lastAddedWord = ""
+        mainDictionaryLoaded = false
+        isKnownWord = { false }
+        keyboard = null
+        lastToast = null
+        FakeUserDictionaryProvider.callerAllowed = true
 
         // reset settings
         latinIME.prefs().edit { clear() }
@@ -773,8 +836,40 @@ class InputLogicTest {
 
     private fun chainInput(text: String) = text.forEach { input(it.code) }
 
-    // a single background thread makes the empty task wait for everything submitted before it
-    private fun waitForBackgroundTasks() = ExecutorUtils.getBackgroundExecutor(ExecutorUtils.KEYBOARD).submit {}.get()
+    // Fake system personal dictionary, HeliBoard's personal dictionary for the given language (default: the typing
+    // language) and a main dictionary that is loaded and only knows the words of that personal dictionary.
+    private fun setUpPersonalDictionary(locale: Locale = inputLogic.mDictionaryFacilitator.currentLocale): TestUserBinaryDictionary {
+        Robolectric.setupContentProvider(FakeUserDictionaryProvider::class.java, UserDictionary.AUTHORITY)
+        ExecutorUtils.setExecutorServiceForTests(Mockito.mock(ScheduledExecutorService::class.java)) // no native reload
+        val userDictionary = TestUserBinaryDictionary(latinIME, locale)
+        ExecutorUtils.setExecutorServiceForTests(Executors.newSingleThreadScheduledExecutor())
+        userDictionary.loadInitialContentsLocked()
+        mainDictionaryLoaded = true
+        isKnownWord = { it in userDictionary.words }
+        keyboard = KeyboardParams().run {
+            GRID_HEIGHT = 1
+            GRID_WIDTH = 1
+            mId = KeyboardLayoutSet.getFakeKeyboardId(KeyboardElement.ALPHABET)
+            Keyboard(this)
+        }
+        return userDictionary
+    }
+
+    // what InputLogic.getSuggestedWords computes for the strip from the current composer (without the thread hop)
+    private fun suggestionStrip(): SuggestedWords = inputLogic.mSuggest.getSuggestedWords(composer.copy(),
+        NgramContext.EMPTY_PREV_WORDS_INFO, keyboard!!, settingsValues.mSettingsValuesForSuggestion,
+        settingsValues.mAutoCorrectEnabled, SuggestedWords.INPUT_STYLE_TYPING, SuggestedWords.NOT_A_SEQUENCE_NUMBER)
+
+    private fun SuggestedWords.addToPersonalSuggestions() =
+        mSuggestedWordInfoList.filter { it.mSourceDict == Dictionary.DICTIONARY_ADD_TO_PERSONAL }
+
+    // waits for the single background thread, then runs the toast posted to the main looper (ShadowHandler queues it)
+    private fun finishBackgroundSave() {
+        ExecutorUtils.getBackgroundExecutor(ExecutorUtils.KEYBOARD).submit {}.get()
+        (messages + delayedMessages).filter { it.callback != null }.forEach { it.callback.run() }
+        messages.removeAll { it.callback != null }
+        delayedMessages.removeAll { it.callback != null }
+    }
 
     private fun input(char: Char) = input(char.code)
 
@@ -1001,7 +1096,15 @@ class ShadowKeyboardSwitcher {
     fun setOneHandedModeEnabled(enabled: Boolean, force: Boolean) = Unit
     @Implementation
     fun getCurrentKeyboardScript() = currentScript
+    @Implementation
+    fun getKeyboard() = keyboard
+    @Implementation
+    // only affects view
+    fun showToast(text: String, briefToast: Boolean) { lastToast = text }
 }
+
+private var keyboard: Keyboard? = null // null like without keyboard view, set for tests that need suggestions
+private var lastToast: String? = null
 
 @Implements(DictionaryFacilitatorImpl::class)
 class ShadowFacilitator2 {
@@ -1011,21 +1114,65 @@ class ShadowFacilitator2 {
                          blockPotentiallyOffensive: Boolean) {
         lastAddedWord = suggestion
     }
+    // without dictionaries (as in the tests) the real facilitator has no initialized main dictionary and knows no word
+    @Implementation
+    fun hasAtLeastOneInitializedMainDictionary() = mainDictionaryLoaded
+    @Implementation
+    fun isValidSpellingWord(word: String) = isKnownWord(word)
     companion object {
         var lastAddedWord = ""
+        var mainDictionaryLoaded = false
+        var isKnownWord: (String) -> Boolean = { false }
     }
 }
 
-// records what UserDictionary.Words.addWord inserts into content://user_dictionary/words
+// System personal dictionary with the contract of the Android UserDictionaryProvider: a refused caller gets null
+// from insert and an empty cursor from query; an insert notifies observers of content://user_dictionary/words.
 class FakeUserDictionaryProvider : ContentProvider() {
-    val words = mutableListOf<String>()
-    override fun onCreate() = true
-    override fun insert(uri: Uri, values: ContentValues?): Uri? {
-        values?.getAsString(UserDictionary.Words.WORD)?.let { words.add(it) }
-        return Uri.withAppendedPath(uri, words.size.toString())
+    private lateinit var db: SQLiteDatabase
+    override fun onCreate(): Boolean {
+        db = SQLiteDatabase.create(null)
+        db.execSQL("CREATE TABLE words (_id INTEGER PRIMARY KEY, word TEXT, frequency INTEGER, locale TEXT, appid INTEGER, shortcut TEXT)")
+        instance = this
+        return true
     }
-    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+    override fun insert(uri: Uri, values: ContentValues?): Uri? {
+        if (!callerAllowed) return null
+        val id = db.insert("words", null, values)
+        if (id <= 0) throw SQLException("Failed to insert row into $uri")
+        val wordUri = ContentUris.withAppendedId(UserDictionary.Words.CONTENT_URI, id)
+        context!!.contentResolver.notifyChange(wordUri, null)
+        return wordUri
+    }
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor =
+        if (!callerAllowed) MatrixCursor(projection ?: emptyArray())
+        else db.query("words", projection, selection, selectionArgs, null, null, sortOrder)
     override fun getType(uri: Uri): String? = null
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+
+    companion object {
+        var callerAllowed = true
+        private var instance: FakeUserDictionaryProvider? = null
+        fun storedWords(): List<String> = instance!!.db.query("words", arrayOf("word"), null, null, null, null, "_id").use { c ->
+            generateSequence { if (c.moveToNext()) c.getString(0) else null }.toList()
+        }
+    }
+}
+
+// HeliBoard's personal dictionary for one language with its real provider query and observer;
+// the native binary dictionary is replaced by the set of loaded words
+class TestUserBinaryDictionary(context: Context, locale: Locale) :
+    UserBinaryDictionary(context, locale, false, File(context.cacheDir, "test_userunigram.dict"), "test_userunigram") {
+    val words = mutableSetOf<String>()
+    var reloadRequested = false
+    override fun addUnigramLocked(word: String, frequency: Int, shortcutTarget: String?, shortcutFreq: Int,
+                                  isNotAWord: Boolean, isPossiblyOffensive: Boolean, timestamp: Int) {
+        if (!isNotAWord) words.add(word)
+    }
+    override fun runGCIfRequiredLocked(mindsBlockByGC: Boolean) = Unit
+    override fun setNeedsToRecreate() {
+        reloadRequested = true
+        super.setNeedsToRecreate()
+    }
 }
