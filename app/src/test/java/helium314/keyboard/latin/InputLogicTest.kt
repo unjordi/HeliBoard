@@ -156,6 +156,19 @@ class InputLogicTest {
         assertEquals("helilo", getTextFromConnection())
         assertEquals(4, getCursorPosition())
         assertEquals(4, cursor)
+        assertEquals("helilo", composingText)
+    }
+
+    @Test fun insertLettersIntoWord() {
+        setText("hello")
+        setCursorPosition(3) // after first l
+        chainInput("ic")
+        assertEquals("heliclo", getTextFromConnection())
+        assertEquals(5, getCursorPosition())
+        assertEquals("heliclo", composingText)
+        // separator ends composing, and is inserted at the cursor
+        input(' ')
+        assertEquals("helic lo", getTextFromConnection())
         assertEquals("", composingText)
     }
 
@@ -303,6 +316,19 @@ class InputLogicTest {
         chainInput("henlo")
         assertEquals("henlo henlo", text)
         assertEquals(emptyList(), suggestionStrip().addToPersonalSuggestions())
+    }
+
+    // Going back to a word already in the text and changing it: the edited word is offered too.
+    @Test fun `plus is offered for a word edited after going back to it`() {
+        setUpPersonalDictionary()
+        setText("henlo there")
+        setCursorPosition(3) // after n
+        assertEquals(listOf("henlo"), suggestionStrip().addToPersonalSuggestions().map { it.word })
+        input('x')
+        assertEquals("henxlo there", text)
+        assertEquals(listOf("henxlo"), suggestionStrip().addToPersonalSuggestions().map { it.word })
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals(listOf("henlo"), suggestionStrip().addToPersonalSuggestions().map { it.word })
     }
 
     // the system provider refuses writes from apps that are not an enabled keyboard or spell checker
@@ -483,8 +509,7 @@ class InputLogicTest {
         //  what do we want here? (probably consistency)
         assertEquals("example.c/here", composingText)
         chainInput("z")
-        assertEquals("", composingText) // todo: this is a weird difference to deleting the full TLD
-//        assertEquals("example.cz", composingText) // fails, but probably would be better than above
+        assertEquals("example.cz/here", composingText) // same word as after the delete
     }
 
     @Test fun dontCommitPartialUrlBeforeFirstPeriod() {

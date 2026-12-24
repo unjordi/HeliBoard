@@ -187,7 +187,7 @@ class Suggest(private val mDictionaryFacilitator: DictionaryFacilitator) {
 
     // tap-typed word of 2+ letters that is in no dictionary, outside incognito mode and password fields
     private fun shouldOfferAddingToPersonalDictionary(wordComposer: WordComposer, typedWord: String): Boolean {
-        if (!wordComposer.isComposingWord || wordComposer.isBatchMode || wordComposer.isResumed) return false
+        if (!wordComposer.isComposingWord || wordComposer.isBatchMode) return false
         val settingsValues = Settings.getValues()
         if (settingsValues.mIncognitoModeEnabled || settingsValues.mInputAttributes.mIsPasswordField) return false
         val codePoints = StringUtils.toCodePointArray(typedWord)
