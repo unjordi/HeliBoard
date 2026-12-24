@@ -318,6 +318,19 @@ class InputLogicTest {
         assertEquals(emptyList(), suggestionStrip().addToPersonalSuggestions())
     }
 
+    // Going back to a word already in the text and changing it: the edited word is offered too.
+    @Test fun `plus is offered for a word edited after going back to it`() {
+        setUpPersonalDictionary()
+        setText("henlo there")
+        setCursorPosition(3) // after n
+        assertEquals(listOf("henlo"), suggestionStrip().addToPersonalSuggestions().map { it.word })
+        input('x')
+        assertEquals("henxlo there", text)
+        assertEquals(listOf("henxlo"), suggestionStrip().addToPersonalSuggestions().map { it.word })
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals(listOf("henlo"), suggestionStrip().addToPersonalSuggestions().map { it.word })
+    }
+
     // the system provider refuses writes from apps that are not an enabled keyboard or spell checker
     @Test fun `if the personal dictionary refuses the word, the user is told it was not saved and plus is offered again`() {
         val userDictionary = setUpPersonalDictionary()
