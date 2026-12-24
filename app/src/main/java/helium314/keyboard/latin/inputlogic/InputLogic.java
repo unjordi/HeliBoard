@@ -1012,6 +1012,7 @@ public final class InputLogic {
         // handleNonSpecialCharacterEvent which has the same name as other handle* methods but is
         // not the same.
         boolean isComposingWord = mWordComposer.isComposingWord();
+        boolean isInsertingIntoWord = false;
         mWordComposer.unsetBatchMode(); // relevant in case we continue a batch word with normal typing
 
         // if we continue directly after a sometimesWordConnector, restart suggestions for the whole word
@@ -1055,6 +1056,7 @@ public final class InputLogic {
             unlearnWord(mWordComposer.getTypedWord(), inputTransaction.getSettingsValues(), DictionaryFacilitator.UnlearnEvent.BACKSPACE);
             resetEntireInputState(mConnection.getExpectedSelectionStart(), mConnection.getExpectedSelectionEnd(), true);
             isComposingWord = false;
+            isInsertingIntoWord = true;
         }
         // We want to find out whether to start composing a new word with this character. If so,
         // we need to reset the composing state and switch isComposingWord. The order of the
@@ -1111,6 +1113,10 @@ public final class InputLogic {
                 sendDownUpKeyEvent(codePoint - '0' + KeyEvent.KEYCODE_0);
             } else {
                 mConnection.commitCodePoint(codePoint);
+            }
+            if (isInsertingIntoWord) {
+                // resume suggestions on the edited word, same as after deleting inside a word
+                restartSuggestionsAfterEdit(inputTransaction);
             }
         }
         inputTransaction.setRequiresUpdateSuggestions();
@@ -1317,7 +1323,7 @@ public final class InputLogic {
             // Restart suggestions when backspacing into a reverted word. This is required for
             // the final corrected word to be learned, as learning only occurs when suggestions
             // are active.
-            restartSuggestionsAfterDelete(inputTransaction);
+            restartSuggestionsAfterEdit(inputTransaction);
             return;
         }
         if (SpaceState.DOUBLE == inputTransaction.getSpaceState()) {
@@ -1351,7 +1357,7 @@ public final class InputLogic {
             mConnection.setSelection(mConnection.getExpectedSelectionEnd(), mConnection.getExpectedSelectionEnd());
             mConnection.deleteTextBeforeCursor(numCharsDeleted);
             StatsUtils.onBackspaceSelectedText(numCharsDeleted);
-            restartSuggestionsAfterDelete(inputTransaction);
+            restartSuggestionsAfterEdit(inputTransaction);
             return;
         }
 
@@ -1422,10 +1428,10 @@ public final class InputLogic {
             // Consider unlearning the word being deleted (if we have not done so already).
             unlearnWordBeingDeleted(inputTransaction.getSettingsValues());
         }
-        restartSuggestionsAfterDelete(inputTransaction);
+        restartSuggestionsAfterEdit(inputTransaction);
     }
 
-    private void restartSuggestionsAfterDelete(InputTransaction inputTransaction) {
+    private void restartSuggestionsAfterEdit(InputTransaction inputTransaction) {
         if (mConnection.hasSlowInputConnection()) {
             mSuggestionStripViewAccessor.setNeutralSuggestionStrip();
         } else if (inputTransaction.getSettingsValues().needsToLookupSuggestions()
