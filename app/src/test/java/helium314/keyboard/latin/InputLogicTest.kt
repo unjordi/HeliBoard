@@ -132,6 +132,19 @@ class InputLogicTest {
         assertEquals("helilo", getTextFromConnection())
         assertEquals(4, getCursorPosition())
         assertEquals(4, cursor)
+        assertEquals("helilo", composingText)
+    }
+
+    @Test fun insertLettersIntoWord() {
+        setText("hello")
+        setCursorPosition(3) // after first l
+        chainInput("ic")
+        assertEquals("heliclo", getTextFromConnection())
+        assertEquals(5, getCursorPosition())
+        assertEquals("heliclo", composingText)
+        // separator ends composing, and is inserted at the cursor
+        input(' ')
+        assertEquals("helic lo", getTextFromConnection())
         assertEquals("", composingText)
     }
 
@@ -392,8 +405,7 @@ class InputLogicTest {
         //  what do we want here? (probably consistency)
         assertEquals("example.c/here", composingText)
         chainInput("z")
-        assertEquals("", composingText) // todo: this is a weird difference to deleting the full TLD
-//        assertEquals("example.cz", composingText) // fails, but probably would be better than above
+        assertEquals("example.cz/here", composingText) // same word as after the delete
     }
 
     @Test fun dontCommitPartialUrlBeforeFirstPeriod() {
