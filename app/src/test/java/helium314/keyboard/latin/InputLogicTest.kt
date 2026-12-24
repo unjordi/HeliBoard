@@ -19,14 +19,16 @@ import helium314.keyboard.keyboard.KeyboardSwitcher
 import helium314.keyboard.keyboard.MainKeyboardView
 import helium314.keyboard.keyboard.internal.keyboard_parser.floris.KeyCode
 import helium314.keyboard.latin.ShadowFacilitator2.Companion.lastAddedWord
-import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
 import helium314.keyboard.latin.common.Constants
 import helium314.keyboard.latin.common.LocaleUtils.constructLocale
 import helium314.keyboard.latin.common.StringUtils
+import helium314.keyboard.latin.dictionary.Dictionary
+import helium314.keyboard.latin.dictionary.ExpandableDictionaryUtils
 import helium314.keyboard.latin.inputlogic.InputLogic
 import helium314.keyboard.latin.inputlogic.SpaceState
 import helium314.keyboard.latin.settings.Settings
-import helium314.keyboard.latin.dictionary.Dictionary
+import helium314.keyboard.latin.suggestions.SuggestedWords
+import helium314.keyboard.latin.suggestions.SuggestedWordInfo
 import helium314.keyboard.latin.utils.ExecutorUtils
 import helium314.keyboard.latin.utils.ScriptUtils
 import helium314.keyboard.latin.utils.SubtypeSettings
@@ -286,7 +288,7 @@ class InputLogicTest {
         val userDictionary = setUpPersonalDictionary()
         chainInput("henlo")
         val plus = suggestionStrip().addToPersonalSuggestions().single()
-        assertEquals("henlo", plus.mWord)
+        assertEquals("henlo", plus.word)
 
         latinIME.pickSuggestionManually(plus)
         checkConnectionConsistency()
@@ -319,13 +321,13 @@ class InputLogicTest {
         userDictionary.loadInitialContentsLocked()
         input(' ')
         chainInput("henlo")
-        assertEquals(listOf("henlo"), suggestionStrip().addToPersonalSuggestions().map { it.mWord })
+        assertEquals(listOf("henlo"), suggestionStrip().addToPersonalSuggestions().map { it.word })
     }
 
     @Test fun `picking the typed word without plus does not save it`() {
         setUpPersonalDictionary()
         chainInput("henlo")
-        val typedWord = suggestionStrip().mSuggestedWordInfoList.first { it.mSourceDict == Dictionary.DICTIONARY_USER_TYPED }
+        val typedWord = suggestionStrip().suggestedWordInfoList.first { it.sourceDict == Dictionary.DICTIONARY_USER_TYPED }
         latinIME.pickSuggestionManually(typedWord)
         checkConnectionConsistency()
         finishBackgroundSave()
@@ -337,7 +339,7 @@ class InputLogicTest {
     // words typed with the "no language" layout go to the all-languages entry, the only one its dictionary reads
     @Test fun `a word added while typing without language is known again`() {
         latinIME.switchToSubtype(SubtypeSettings.getResourceSubtypesForLocale(SubtypeLocaleUtils.NO_LANGUAGE.constructLocale()).first())
-        assertEquals(SubtypeLocaleUtils.NO_LANGUAGE, inputLogic.mDictionaryFacilitator.currentLocale.toString())
+        assertEquals(SubtypeLocaleUtils.NO_LANGUAGE, typingLocale().toString())
         val userDictionary = setUpPersonalDictionary()
         chainInput("henlo")
         latinIME.pickSuggestionManually(suggestionStrip().addToPersonalSuggestions().single())
@@ -836,14 +838,19 @@ class InputLogicTest {
 
     private fun chainInput(text: String) = text.forEach { input(it.code) }
 
+    // the language InputLogic's dictionaries are loaded for (the field has no accessor)
+    private fun typingLocale(): Locale = (InputLogic::class.java.getDeclaredField("mDictionaryFacilitator")
+        .apply { isAccessible = true }.get(inputLogic) as DictionaryFacilitator).currentLocale
+
     // Fake system personal dictionary, HeliBoard's personal dictionary for the given language (default: the typing
     // language) and a main dictionary that is loaded and only knows the words of that personal dictionary.
-    private fun setUpPersonalDictionary(locale: Locale = inputLogic.mDictionaryFacilitator.currentLocale): TestUserBinaryDictionary {
+    private fun setUpPersonalDictionary(locale: Locale = typingLocale()): TestUserBinaryDictionary {
         Robolectric.setupContentProvider(FakeUserDictionaryProvider::class.java, UserDictionary.AUTHORITY)
         ExecutorUtils.setExecutorServiceForTests(Mockito.mock(ScheduledExecutorService::class.java)) // no native reload
         val userDictionary = TestUserBinaryDictionary(latinIME, locale)
         ExecutorUtils.setExecutorServiceForTests(Executors.newSingleThreadScheduledExecutor())
         userDictionary.loadInitialContentsLocked()
+        ExpandableDictionaryUtils.setHasUpdated(userDictionary)
         mainDictionaryLoaded = true
         isKnownWord = { it in userDictionary.words }
         keyboard = KeyboardParams().run {
@@ -856,12 +863,12 @@ class InputLogicTest {
     }
 
     // what InputLogic.getSuggestedWords computes for the strip from the current composer (without the thread hop)
-    private fun suggestionStrip(): SuggestedWords = inputLogic.mSuggest.getSuggestedWords(composer.copy(),
+    private fun suggestionStrip(): SuggestedWords = inputLogic.mSuggest.getSuggestedWords(composer.copy(), null,
         NgramContext.EMPTY_PREV_WORDS_INFO, keyboard!!, settingsValues.mSettingsValuesForSuggestion,
-        settingsValues.mAutoCorrectEnabled, SuggestedWords.INPUT_STYLE_TYPING, SuggestedWords.NOT_A_SEQUENCE_NUMBER)
+        settingsValues.mAutoCorrectEnabled, InputStyle.TYPING, SuggestedWords.NOT_A_SEQUENCE_NUMBER)
 
     private fun SuggestedWords.addToPersonalSuggestions() =
-        mSuggestedWordInfoList.filter { it.mSourceDict == Dictionary.DICTIONARY_ADD_TO_PERSONAL }
+        suggestedWordInfoList.filter { it.sourceDict == Dictionary.DICTIONARY_ADD_TO_PERSONAL }
 
     // waits for the single background thread, then runs the toast posted to the main looper (ShadowHandler queues it)
     private fun finishBackgroundSave() {
@@ -886,7 +893,7 @@ class InputLogicTest {
 
         if (!latinIME.prefs().getString(Settings.PREF_SELECTED_SUBTYPE, "")!!.contains("CombiningRules") // check fails if combiner merges symbols
             && !(codePoint == Constants.CODE_SPACE && oldBefore.lastOrNull() == ' ') // check fails when 2 spaces are converted into a period
-            && !latinIME.mInputLogic.mSuggestedWords.mWillAutoCorrect // autocorrect obviously creates inconsistencies
+            && !latinIME.mInputLogic.mSuggestedWords.willAutoCorrect // autocorrect obviously creates inconsistencies
             ) {
             if (phantomSpaceToInsert.isEmpty())
                 assertEquals(oldBefore + insert, textBeforeCursor)
@@ -926,7 +933,7 @@ class InputLogicTest {
         checkConnectionConsistency()
     }
 
-    private fun getWordAtCursor() = connection.getWordRangeAtCursor(settingsValues.mSpacingAndPunctuations, currentScript)?.mWord
+    private fun getWordAtCursor() = connection.textAtCursor?.getWordAtCursor(settingsValues.mSpacingAndPunctuations)?.word
 
     private fun setCursorPosition(start: Int, end: Int = start, weirdTextField: Boolean = false) {
         val ei = EditorInfo()
@@ -987,26 +994,27 @@ class InputLogicTest {
         checkConnectionConsistency()
     }
 
+    private val dict = Dictionary.PhonyDictionary("null")
     // like selecting a suggestion from strip
     private fun pickSuggestion(suggestion: String) {
-        val info = SuggestedWordInfo(suggestion, "", 0, 0, null, 0, 0)
+        val info = SuggestedWordInfo(suggestion, "", 0, 0, dict, 0, 0)
         latinIME.pickSuggestionManually(info)
         checkConnectionConsistency()
     }
 
     // only works when autocorrect is on, separator after word is required
-    private fun getAutocorrectedWithSpaceAfter(suggestion: String, typedWord: String?) {
-        val info = SuggestedWordInfo(suggestion, "", 0, 0, null, 0, 0)
-        val typedInfo = SuggestedWordInfo(typedWord, "", 0, 0, null, 0, 0)
-        val sw = SuggestedWords(ArrayList(listOf(typedInfo, info)), null, typedInfo, false, true, false, 0, 0)
+    private fun getAutocorrectedWithSpaceAfter(suggestion: String, typedWord: String) {
+        val info = SuggestedWordInfo(suggestion, "", 0, 0, dict, 0, 0)
+        val typedInfo = SuggestedWordInfo(typedWord, "", 0, 0, dict, 0, 0)
+        val sw = SuggestedWords(ArrayList(listOf(typedInfo, info)), null, typedInfo, false, true, false, InputStyle.NONE, 0)
         latinIME.mInputLogic.setSuggestedWords(sw) // this prepares for autocorrect
         input(' ')
         checkConnectionConsistency()
     }
 
     private fun glideTypingInput(word: String) {
-        val info = SuggestedWordInfo(word, "", 0, 0, null, 0, 0)
-        val sw = SuggestedWords(ArrayList(listOf(info)), null, info, true, false, false, 0, 0)
+        val info = SuggestedWordInfo(word, "", 0, 0, dict, 0, 0)
+        val sw = SuggestedWords(ArrayList(listOf(info)), null, info, true, false, false, InputStyle.NONE, 0)
         latinIME.mInputLogic.onUpdateTailBatchInputCompleted(settingsValues, sw, KeyboardSwitcher.getInstance())
     }
 
@@ -1163,16 +1171,12 @@ class FakeUserDictionaryProvider : ContentProvider() {
 // HeliBoard's personal dictionary for one language with its real provider query and observer;
 // the native binary dictionary is replaced by the set of loaded words
 class TestUserBinaryDictionary(context: Context, locale: Locale) :
-    UserBinaryDictionary(context, locale, false, File(context.cacheDir, "test_userunigram.dict"), "test_userunigram") {
+    UserBinaryDictionary(context, locale, false, File(context.cacheDir, "$NAME.test.dict"), NAME) { // production marks the dictionaries to reload by this file name prefix
     val words = mutableSetOf<String>()
-    var reloadRequested = false
+    val reloadRequested get() = ExpandableDictionaryUtils.needsUpdate(this)
     override fun addUnigramLocked(word: String, frequency: Int, shortcutTarget: String?, shortcutFreq: Int,
                                   isNotAWord: Boolean, isPossiblyOffensive: Boolean, timestamp: Int) {
         if (!isNotAWord) words.add(word)
     }
     override fun runGCIfRequiredLocked(mindsBlockByGC: Boolean) = Unit
-    override fun setNeedsToRecreate() {
-        reloadRequested = true
-        super.setNeedsToRecreate()
-    }
 }
