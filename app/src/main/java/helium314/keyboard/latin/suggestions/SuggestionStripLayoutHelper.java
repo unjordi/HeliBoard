@@ -40,6 +40,7 @@ import helium314.keyboard.accessibility.AccessibilityUtils;
 import helium314.keyboard.keyboard.KeyboardTypeface;
 import helium314.keyboard.latin.InputStyle;
 import helium314.keyboard.latin.R;
+import helium314.keyboard.latin.dictionary.Dictionary;
 import helium314.keyboard.latin.common.ColorType;
 import helium314.keyboard.latin.common.Colors;
 import helium314.keyboard.latin.settings.Settings;
@@ -189,6 +190,9 @@ final class SuggestionStripLayoutHelper {
             return null;
         }
         String word = suggestedWords.getLabel(indexInSuggestedWords);
+        if (suggestedWords.getInfo(indexInSuggestedWords).getSourceDict() == Dictionary.DICTIONARY_ADD_TO_PERSONAL) {
+            return "+ " + word;
+        }
         // TODO: don't use the index to decide whether this is the auto-correction/typed word, as
         // this is brittle
         boolean isAutoCorrection = suggestedWords.getWillAutoCorrect()

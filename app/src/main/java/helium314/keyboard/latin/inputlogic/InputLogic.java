@@ -66,6 +66,7 @@ import helium314.keyboard.latin.utils.GestureDataGatheringKt;
 import helium314.keyboard.latin.utils.InputTypeUtils;
 import helium314.keyboard.latin.utils.IntentUtils;
 import helium314.keyboard.latin.utils.Log;
+import helium314.keyboard.latin.utils.PersonalDictionaryUtilsKt;
 import helium314.keyboard.latin.utils.BackgroundGatheringCache;
 import helium314.keyboard.latin.utils.RecapitalizeMode;
 import helium314.keyboard.latin.utils.RecapitalizeStatus;
@@ -344,6 +345,9 @@ public final class InputLogic {
 
         commitChosenWord(settingsValues, suggestion, suggestionInfo, LastComposedWord.COMMIT_TYPE_MANUAL_PICK, LastComposedWord.NOT_A_SEPARATOR);
         mConnection.endBatchEdit();
+        if (suggestionInfo.getSourceDict() == Dictionary.DICTIONARY_ADD_TO_PERSONAL) {
+            PersonalDictionaryUtilsKt.addWordToPersonalDictionary(mLatinIME, suggestion, mDictionaryFacilitator.getCurrentLocale());
+        }
         // Don't allow cancellation of manual pick
         mLastComposedWord.deactivate();
 

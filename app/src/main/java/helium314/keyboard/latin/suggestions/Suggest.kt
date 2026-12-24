@@ -172,9 +172,31 @@ class Suggest(private val mDictionaryFacilitator: DictionaryFacilitator) {
                 )
             }
         }
+        if (shouldOfferAddingToPersonalDictionary(wordComposer, typedWordString)) {
+            val addInfo = SuggestedWordInfo(typedWordString, "", 0, SuggestedWordInfo.KIND_TYPED,
+                Dictionary.DICTIONARY_ADD_TO_PERSONAL, SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE)
+            // index 0 is the (hidden) typed word; reuse the visible copy of the typed word if there is one
+            val visibleTypedWordIndex = (1 until suggestionsList.size).firstOrNull { suggestionsList[it].word == typedWordString }
+            if (visibleTypedWordIndex != null) suggestionsList[visibleTypedWordIndex] = addInfo
+            else suggestionsList.add(min(2, suggestionsList.size), addInfo) // left of center if there are suggestions
+        }
         val isTypedWordValid = firstOccurrenceOfTypedWordInSuggestions > -1 || (!resultsArePredictions && !allowsToBeAutoCorrected)
         return SuggestedWords(suggestionsList, suggestionResults.rawSuggestions, typedWordInfo,
             isTypedWordValid, hasAutoCorrection || correctToCapitalizedWord, false, inputStyle, sequenceNumber)
+    }
+
+    // tap-typed word of 2+ letters that is in no dictionary, outside incognito mode and password fields
+    private fun shouldOfferAddingToPersonalDictionary(wordComposer: WordComposer, typedWord: String): Boolean {
+        if (!wordComposer.isComposingWord || wordComposer.isBatchMode || wordComposer.isResumed) return false
+        val settingsValues = Settings.getValues()
+        if (settingsValues.mIncognitoModeEnabled || settingsValues.mInputAttributes.mIsPasswordField) return false
+        val codePoints = StringUtils.toCodePointArray(typedWord)
+        if (codePoints.size < 2 || !Character.isLetter(codePoints[0])) return false
+        if (!codePoints.all { Character.isLetter(it) || it == '\''.code || it == '-'.code }) return false
+        if (!mDictionaryFacilitator.hasAtLeastOneInitializedMainDictionary()) return false // avoid offering every word while loading
+        val locale = mDictionaryFacilitator.currentLocale
+        return !mDictionaryFacilitator.isValidSpellingWord(typedWord)
+                && !mDictionaryFacilitator.isValidSpellingWord(typedWord.lowercase(locale))
     }
 
     // returns [allowsToBeAutoCorrected, hasAutoCorrection]
